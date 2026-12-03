@@ -774,6 +774,13 @@ body.present .cacts,body.present .bx,body.present .hacts{display:none!important}
 .mmtools .jgt::after{background:#30d158}
 .mmobj .camp.buff{width:4.7%}
 .mmobj .tur > svg,.mmobj .tur > img,.mmobj .obj > svg,.mmobj .obj > img{display:block;width:100%;height:auto;aspect-ratio:1}
+.act-chip.k-free{background:var(--gold);color:#3a2a00}
+.dragging .free-ok{box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--c) 70%,transparent)!important}
+.dragging .ban.free-ok{box-shadow:0 0 0 1.5px color-mix(in srgb,var(--c) 70%,transparent)!important}
+body.freemode .tint{opacity:0!important}
+body.freemode .card.active{background:var(--s1);box-shadow:none}
+body.freemode .card.active .cname.wait{visibility:hidden}
+body.freemode .ban.active{box-shadow:none}
 /* v12 */
 .mm.zoom:not([data-tool="move"]) .mmk{pointer-events:none}
 .mm.zoom[data-tool="move"] .mmk{cursor:grab}
@@ -948,7 +955,7 @@ const P = (() => {
   });
   return p;
 })();
-const S = Object.assign({ bo:3, fearless:false, sound:true }, store.get(K.settings, {}));
+const S = Object.assign({ bo:3, fearless:false, sound:true, free:false }, store.get(K.settings, {}));
 const saveP = () => store.set(K.players2, P);
 const saveS = () => store.set(K.settings, S);
 function player(key, r) { return P.sel[key][r] || ""; }
@@ -1078,7 +1085,24 @@ function board() {
   return b;
 }
 function firstEmptyPick(t) { const p = board()[t].pick; for (let s = 0; s < 5; s++) if (p[s] === undefined) return s; return -1; }
-function activePick(t) { const i = curIdx(); return (i >= 0 && i < seq.length && ORDER[i][1] === "pick") ? seq[i].s : firstEmptyPick(t); }
+function activePick(t) { const i = curIdx(); return (i >= 0 && i < seq.length && ORDER[i][1] === "pick" && seq[i].s >= 0) ? seq[i].s : firstEmptyPick(t); }
+/* Chế độ tự do: đặt tướng vào bất kỳ ô cấm/chọn nào, không theo thứ tự */
+function placeFree(t, kind, s, name) {
+  if (seriesOver || !name || !available(name)) return false;
+  snap();
+  let i;
+  if (kind === "ban") i = ORDER.findIndex(o => o[0] === t && o[1] === "ban" && o[2] === s);
+  else {
+    i = seq.findIndex((e, k) => ORDER[k][0] === t && ORDER[k][1] === "pick" && e.n !== undefined && e.s === s);
+    if (i < 0) i = ORDER.findIndex((o, k) => o[0] === t && o[1] === "pick" && (!seq[k] || seq[k].n === undefined));
+  }
+  if (i < 0) { undoStack.pop(); return false; }
+  for (let k = seq.length; k < i; k++) seq[k] = { n:undefined, s: ORDER[k][1] === "ban" ? ORDER[k][2] : -1 };
+  seq[i] = { n:name, s };
+  pending = null; swapSel = null;
+  fxQueue = { kind, t, s }; update(); runFx(); sfx(kind === "pick" ? "pick" : "ban");
+  return true;
+}
 function fearSet() { const s = new Set(); if (S.fearless) history.forEach(g => [...g.picksB, ...g.picksR].forEach(c => s.add(c))); return s; }
 function available(n) { return !seq.some(e => e.n === n) && !fearSet().has(n); }
 function canTarget(kind, t, s) {
@@ -1197,6 +1221,7 @@ function replaceAt(t, kind, s, name) {
 }
 function cardClick(t, s) {
   if (seriesOver) return;
+  if (S.free && pending) { placeFree(t, "pick", s, pending); return; }
   if (pending && board()[t].pick[s] !== undefined && replaceAt(t, "pick", s, pending)) return;
   if (pending && canTarget("pick", t, s)) { commit(pending, s); return; }
   if (swapSel && swapSel.t === t) { if (swapSel.s !== s) swapPicks(t, swapSel.s, s); else { swapSel = null; update(); } return; }
@@ -1291,12 +1316,10 @@ function build() {
   });
   $("dock").innerHTML = `
     <div class="dside dl">
-      <button class="primary team" style="--c:var(--blue)" id="wB"></button>
       <button class="primary team" style="--c:var(--blue)" id="dNew">Loạt đấu mới</button>
     </div>
     <div class="mmslot" id="mmslot"></div>
     <div class="dside dr">
-      <button class="primary team" style="--c:var(--red)" id="wR"></button>
       <button class="gbtn icon" id="dMore" title="Thêm">${ICO.more}</button>
     </div>
 `;
@@ -1335,7 +1358,7 @@ function build() {
   UI.mm.addEventListener("click", () => zoomMap(true));
   $("dUndo").onclick = undo; $("dReset").onclick = confirmReset; $("dSwap").onclick = swapSides;
   $("dHist").onclick = () => showHistory(false); $("dSet").onclick = e => openSettings(e.currentTarget);
-  $("wB").onclick = () => finishGame("B"); $("wR").onclick = () => finishGame("R"); $("dNew").onclick = newSeries;
+  $("dNew").onclick = newSeries;
   $("dPng").onclick = exportPNG; $("dNote").onclick = e => openNotes(e.currentTarget);
   $("dSnd").onclick = toggleSound; $("dPres").onclick = togglePresent; $("dMore").onclick = e => openMore(e.currentTarget);
   $("roles").innerHTML = FILTERS.map(([k, l]) => `<button data-r="${k}" class="${k === roleFilter ? "on" : ""}" title="${l}">${filterLabel(k, l)}</button>`).join("");
@@ -1357,7 +1380,7 @@ function update() {
     setHTML(sideEl.querySelector(".score"), S.bo > 1 ? Array.from({ length:need() }, (_, i) => `<i class="${i < tm.wins ? "on" : ""}"></i>`).join("") : "");
 
     UI.ban[t].forEach((el, s) => {
-      const v = b[t].ban[s], act = !!(c && c[0] === t && c[1] === "ban" && c[2] === s);
+      const v = b[t].ban[s], act = !S.free && !!(c && c[0] === t && c[1] === "ban" && c[2] === s);
       let key, html;
       const bx = `<button class="bx" data-t="${t}" data-s="${s}" title="Bỏ cấm">${ICO.close}</button>`;
       if (v) { key = "v:" + v; html = `${icon(BY[v])}<i class="slash"></i>${bx}`; }
@@ -1369,7 +1392,7 @@ function update() {
       el.title = v ? v : v === null ? "Không cấm" : "";
     });
 
-    const target = c && c[0] === t && c[1] === "pick" ? activePick(t) : -1;
+    const target = !S.free && c && c[0] === t && c[1] === "pick" ? activePick(t) : -1;
     UI.card[t].forEach((el, s) => {
       const v = b[t].pick[s], act = s === target, prev = act && !!pending;
       const name = v || (prev ? pending : null), ch = name ? BY[name] : null;
@@ -1425,10 +1448,12 @@ function update() {
 
   /* Trung tâm */
   const hub = $("hub"), i = curIdx() < 0 ? ORDER.length : curIdx();
-  hub.classList.toggle("blue", !!c && c[0] === "B"); hub.classList.toggle("red", !!c && c[0] === "R");
+  hub.classList.toggle("blue", !S.free && !!c && c[0] === "B"); hub.classList.toggle("red", !S.free && !!c && c[0] === "R");
+  document.body.classList.toggle("freemode", !!S.free);
   const gameNo = history.length + (seriesOver ? 0 : 1);
   let kick, title;
   if (seriesOver) { kick = "Kết thúc"; title = `${esc(TEAMS.find(t => t.wins >= need()).name)} thắng loạt đấu`; }
+  else if (S.free) { kick = "Chế độ tự do"; title = `Kéo tướng vào ô bất kỳ<span class="act-chip k-free">Tự do</span>`; }
   else if (!c) { kick = "Trade & kết quả"; title = "Draft hoàn tất"; }
   else {
     kick = (i < 6 ? "Cấm · Lượt 1" : i < 12 ? "Chọn · Lượt 1" : i < 16 ? "Cấm · Lượt 2" : "Chọn · Lượt 2") + ` · ${i + 1}/20`;
@@ -1444,8 +1469,7 @@ function update() {
 
   /* Thanh dưới */
   $("dUndo").disabled = !undoStack.length || seriesOver; $("dReset").disabled = !seq.length || seriesOver;
-  $("wB").hidden = $("wR").hidden = !!c || seriesOver; $("dNew").hidden = !seriesOver;
-  setText($("wB"), `${TEAMS[blueTeam].name} thắng`); setText($("wR"), `${TEAMS[1 - blueTeam].name} thắng`);
+  $("dNew").hidden = !seriesOver;
   $("dNote").querySelector(".dotn").hidden = !gameNote.trim();
   $("dSnd").innerHTML = S.sound ? ICO.sndOn : ICO.sndOff;
   $("dSnd").classList.toggle("on", S.sound);
@@ -1493,6 +1517,10 @@ const curTargetEl = c => c[1] === "ban" ? UI.ban[c[0]][c[2]] : UI.card[c[0]][act
 function markTargets() {
   if (!drag) return;
   document.body.classList.add("dragging");
+  if (drag.kind === "champ" && S.free) {
+    ["B","R"].forEach(t => { UI.card[t].forEach(el => el.classList.add("free-ok")); UI.ban[t].forEach(el => el.classList.add("free-ok")); });
+    return;
+  }
   if (drag.kind === "champ") {
     const b = board();
     ["B","R"].forEach(t => { UI.card[t].forEach((el, s) => { if (b[t].pick[s] !== undefined) el.classList.add("rep-ok"); }); UI.ban[t].forEach((el, s) => { if (b[t].ban[s] !== undefined) el.classList.add("rep-ok"); }); });
@@ -1503,6 +1531,10 @@ function markTargets() {
 }
 function resolveDrop(node) {
   if (!drag || !node || !node.closest) return null;
+  if (drag.kind === "champ" && S.free) {
+    const el = node.closest(".card.free-ok,.ban.free-ok");
+    return el ? { el, free:{ t:el.dataset.t, kind:el.classList.contains("ban") ? "ban" : "pick", s:+el.dataset.s } } : null;
+  }
   if (drag.kind === "champ") {
     const rp = node.closest(".card.rep-ok,.ban.rep-ok");             // thả lên tướng đã cấm/chọn → thay thế
     if (rp) return { el:rp, rep:{ t:rp.dataset.t, kind:rp.classList.contains("ban") ? "ban" : "pick", s:+rp.dataset.s } };
@@ -1525,6 +1557,7 @@ function hoverDrop(res) {
   }
 }
 function performDrop(d, res) {
+  if (d.kind === "champ" && res.free) { placeFree(res.free.t, res.free.kind, res.free.s, d.name); return; }
   if (d.kind === "champ") { if (res.rep) replaceAt(res.rep.t, res.rep.kind, res.rep.s, d.name); else commit(d.name, res.s); }
   else swapPicks(d.t, d.s, res.s);
 }
@@ -1547,7 +1580,7 @@ $("grid").addEventListener("dragstart", e => {
 }));
 function endDrag() {
   drag = null; document.body.classList.remove("dragging"); setRB(null);
-  document.querySelectorAll(".drop-ok,.drop-hover,.lift,.dz,.dz-hover,.rep-ok").forEach(el => el.classList.remove("drop-ok", "drop-hover", "lift", "dz", "dz-hover", "rep-ok"));
+  document.querySelectorAll(".drop-ok,.drop-hover,.lift,.dz,.dz-hover,.rep-ok,.free-ok").forEach(el => el.classList.remove("drop-ok", "drop-hover", "lift", "dz", "dz-hover", "rep-ok", "free-ok"));
 }
 document.addEventListener("dragend", endDrag);
 document.addEventListener("dragover", e => {
@@ -1737,6 +1770,7 @@ function openSettings(anchor) {
     queueMicrotask(() => {
       const pop = $("pop");
       pop.querySelectorAll("[data-bo]").forEach(b => b.onclick = () => { S.bo = +b.dataset.bo; saveS(); update(); draw(); });
+      pop.querySelector("#swFree").onclick = () => { S.free = !S.free; saveS(); pending = null; update(); draw(); toast(S.free ? "Đã bật chế độ tự do" : "Đã tắt chế độ tự do"); };
       pop.querySelector("#swF").onclick = () => { S.fearless = !S.fearless; saveS(); if (pending && !available(pending)) pending = null; update(); draw(); };
       pop.querySelector("#swS").onclick = () => { toggleSound(); draw(); };
       pop.querySelector("#icR").onclick = () => { closePop(); syncIcons(true); };
@@ -1746,6 +1780,7 @@ function openSettings(anchor) {
     return `<div class="ph">Thể thức</div>
       <div class="prow"><span>Số ván</span><div class="seg">${[1,3,5].map(n => `<button data-bo="${n}" class="${S.bo === n ? "on" : ""}">BO${n}</button>`).join("")}</div></div>
       <div class="prow"><span>Fearless draft</span><button class="switch ${S.fearless ? "on" : ""}" id="swF" aria-label="Fearless"></button></div>
+      <div class="prow"><span>Chế độ tự do<br><small style="color:var(--t3);font-size:11.5px">Kéo tướng vào ô bất kỳ, bỏ qua thứ tự</small></span><button class="switch ${S.free ? "on" : ""}" id="swFree" aria-label="Chế độ tự do"></button></div>
       <div class="prow"><span>Âm thanh</span><button class="switch ${S.sound ? "on" : ""}" id="swS" aria-label="Âm thanh"></button></div>
       <div class="sep"></div><div class="ph">Icon tướng</div>
       <div class="pnote" style="padding-top:0">${have}/${CHAMPS.length} icon đã lưu offline${EMB ? " (nhúng trong file)" : ""}.</div>
@@ -2039,6 +2074,7 @@ function hideIntro() { clearTimeout(introT); $("intro").classList.remove("show")
 $("intro").onclick = hideIntro;
 ["sideB","sideR"].forEach(id => $(id).addEventListener("click", e => {
   const b = e.target.closest(".bx"); if (b) { e.stopPropagation(); removeAt(b.dataset.t, "ban", +b.dataset.s); return; }
+  const bfree = e.target.closest(".ban"); if (S.free && bfree && pending) { placeFree(bfree.dataset.t, "ban", +bfree.dataset.s, pending); return; }
   const bf = e.target.closest(".ban"); if (bf && pending && board()[bf.dataset.t].ban[+bf.dataset.s] !== undefined && replaceAt(bf.dataset.t, "ban", +bf.dataset.s, pending)) return;
   const bn = e.target.closest(".ban.active"); if (bn) commit(pending);      // bấm ô cấm đang tới lượt: cấm tướng đang chọn hoặc bỏ qua
 }));
