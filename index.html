@@ -781,6 +781,9 @@ body.freemode .tint{opacity:0!important}
 body.freemode .card.active{background:var(--s1);box-shadow:none}
 body.freemode .card.active .cname.wait{visibility:hidden}
 body.freemode .ban.active{box-shadow:none}
+.wbtn{display:inline-flex;align-items:center;gap:7px;height:30px;padding:0 12px;border-radius:15px;font-size:12.5px;font-weight:600;color:var(--t2);background:var(--s2);transition:background .2s,color .2s;white-space:nowrap}
+.wbtn i{width:7px;height:7px;border-radius:50%;background:var(--c)}
+.wbtn:hover{background:color-mix(in srgb,var(--c) 22%,transparent);color:var(--t1)}
 /* v12 */
 .mm.zoom:not([data-tool="move"]) .mmk{pointer-events:none}
 .mm.zoom[data-tool="move"] .mmk{cursor:grab}
@@ -896,6 +899,37 @@ CHAMPS.forEach(c => {
   const words = c.name.split(/[\s.&']+/).filter(Boolean);
   c.keys = [norm(c.name), ...(words.length > 1 ? [words.map(w => w[0]).join("").toLowerCase()] : []), ...words.map(norm), ...(ALIAS[c.name] || "").split(" ").filter(Boolean)];
 });
+function champKeys(c) {
+  const words = c.name.split(/[\s.&']+/).filter(Boolean);
+  c.keys = [norm(c.name), ...(words.length > 1 ? [words.map(w => w[0]).join("").toLowerCase()] : []), ...words.map(norm), ...(ALIAS[c.name] || "").split(" ").filter(Boolean)];
+}
+/* Danh sách tướng tự cập nhật từ Data Dragon: tướng mới được thêm và lưu lại */
+const KCH = "lolDraft.champlist.v1";
+const roleFromTags = tags => { const t = tags || []; return t.includes("Marksman") ? "A" : t.includes("Support") ? "S" : (t.includes("Assassin") || t.includes("Mage")) ? "M" : "T"; };
+function addChamp(id, name, roles) {
+  if (BYID[id] || BY[name]) return false;
+  const c = { name, roles, id }; champKeys(c);
+  CHAMPS.push(c); CHAMPS.sort((a, b) => a.name.localeCompare(b.name));
+  BY[name] = c; BYID[id] = c;
+  if (window.__uiReady) {
+    const el = h(`<div class="ch" data-n="${esc(c.name)}" draggable="true" title="${esc(c.name)}"><div class="ich">${icon(c)}<i class="mk"></i></div><span>${esc(c.name)}</span></div>`);
+    const next = CHAMPS[CHAMPS.indexOf(c) + 1];
+    $("grid").insertBefore(el, next ? UI.ch[next.name] : null); UI.ch[c.name] = el;
+  }
+  return true;
+}
+async function syncChamps() {
+  if (!online()) return;
+  try {
+    const v = await fetch(`${DD}/api/versions.json`).then(r => r.json()); if (Array.isArray(v) && v[0]) VER = v[0];
+    const d = await fetch(`${DD}/cdn/${VER}/data/en_US/champion.json`).then(r => r.json());
+    const added = [];
+    Object.values(d.data || {}).forEach(x => { if (addChamp(x.id, x.name, roleFromTags(x.tags))) added.push(x.name); });
+    const extras = CHAMPS.filter(c => !RAW.includes(":" + c.id)).map(c => [c.id, c.name, c.roles]);
+    store.set(KCH, extras);
+    if (added.length) { update(); toast(`Đã thêm tướng mới: ${added.join(", ")}`); }
+  } catch (e) {}
+}
 const matchQ = (c, q) => c.keys[0].includes(q) || c.keys.some(k => k.startsWith(q));
 
 /* ========= LUẬT DRAFT GIẢI ĐẤU =========
@@ -1029,7 +1063,7 @@ async function toData(url, size = 256) {
 }
 let syncing = false;
 async function syncIcons(force) {
-  if (syncing || !online()) { if (force) toast("Không có kết nối mạng"); return; }
+  if (syncing || !online()) { if (force) toast("Đang offline – dùng icon đã lưu"); return; }
   syncing = true;
   try {
     try { const v = await fetch(`${DD}/api/versions.json`).then(r => r.json()); if (Array.isArray(v) && v[0]) VER = v[0]; } catch (e) {}
@@ -1037,9 +1071,16 @@ async function syncIcons(force) {
     if (!todo.length) return;
     const total = todo.length; let n = 0;
     progress(0, total);
-    const worker = async () => { while (todo.length) { const c = todo.shift(); try { ICONS[c.id] = await toData(tileURL(c)); } catch (e) {} progress(++n, total); } };
+    let got = 0;
+    const worker = async () => { while (todo.length) { const c = todo.shift(); try { ICONS[c.id] = await toData(tileURL(c)); got++; } catch (e) {} progress(++n, total); } };
     await Promise.all(Array.from({ length:8 }, worker));
-    progress(-1); FAILED.clear();
+    progress(-1);
+    if (!got) {
+      const have = CHAMPS.filter(c => (ICONS[c.id] || "").startsWith("data:")).length;
+      toast(have ? `Đang offline – dùng ${have}/${CHAMPS.length} icon đã lưu` : "Không tải được icon – kiểm tra kết nối mạng");
+      return;
+    }
+    FAILED.clear();
     const ok = store.set(K.icons, { ver:VER, hd:1, data:ICONS });
     refreshIcons();
     const have = CHAMPS.filter(c => (ICONS[c.id] || "").startsWith("data:")).length;
@@ -1103,7 +1144,7 @@ function placeFree(t, kind, s, name) {
   fxQueue = { kind, t, s }; update(); runFx(); sfx(kind === "pick" ? "pick" : "ban");
   return true;
 }
-function fearSet() { const s = new Set(); if (S.fearless) history.forEach(g => [...g.picksB, ...g.picksR].forEach(c => s.add(c))); return s; }
+function fearSet() { const s = new Set(); if (S.fearless && S.bo > 1) history.forEach(g => [...g.picksB, ...g.picksR].forEach(c => s.add(c))); return s; }
 function available(n) { return !seq.some(e => e.n === n) && !fearSet().has(n); }
 function canTarget(kind, t, s) {
   const c = cur(); if (!c || seriesOver || c[0] !== t || c[1] !== kind) return false;
@@ -1257,6 +1298,8 @@ const ICO = {
   eye:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
   img:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/></svg>',
   tree:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 6 11h3l-4 6h14l-4-6h3z"/><path d="M12 17v4"/></svg>',
+  link:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>',
+  bookmark:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-6-4-6 4z"/></svg>',
   exit:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4H5a1 1 0 0 0-1 1v4M15 4h4a1 1 0 0 1 1 1v4M9 20H5a1 1 0 0 1-1-1v-4M15 20h4a1 1 0 0 0 1-1v-4"/></svg>'
 };
 
@@ -1307,6 +1350,8 @@ function build() {
       <button class="hbtn ic" id="dPres" title="Chế độ trình chiếu (P)">${ICO.screen}</button>
       <button class="hbtn ic" id="dHist" title="Lịch sử loạt đấu">${ICO.hist}</button>
       <button class="hbtn ic" id="dPng" title="Tải ảnh PNG đội hình + bản đồ">${ICO.img}</button>
+      <button class="hbtn ic" id="dShare" title="Sao chép link chia sẻ draft">${ICO.link}</button>
+      <button class="hbtn ic" id="dSaves" title="Phương án draft đã lưu">${ICO.bookmark}</button>
       <button class="hbtn ic" id="dSet" title="Cài đặt">${ICO.gear}</button>
     </div>`;
   const grid = $("grid");
@@ -1316,10 +1361,12 @@ function build() {
   });
   $("dock").innerHTML = `
     <div class="dside dl">
-      <button class="primary team" style="--c:var(--blue)" id="dNew">Loạt đấu mới</button>
+      <button class="wbtn" style="--c:var(--blue)" id="wB"></button>
+      <button class="wbtn" style="--c:var(--blue)" id="dNew">Loạt đấu mới</button>
     </div>
     <div class="mmslot" id="mmslot"></div>
     <div class="dside dr">
+      <button class="wbtn" style="--c:var(--red)" id="wR"></button>
       <button class="gbtn icon" id="dMore" title="Thêm">${ICO.more}</button>
     </div>
 `;
@@ -1358,8 +1405,8 @@ function build() {
   UI.mm.addEventListener("click", () => zoomMap(true));
   $("dUndo").onclick = undo; $("dReset").onclick = confirmReset; $("dSwap").onclick = swapSides;
   $("dHist").onclick = () => showHistory(false); $("dSet").onclick = e => openSettings(e.currentTarget);
-  $("dNew").onclick = newSeries;
-  $("dPng").onclick = exportPNG; $("dNote").onclick = e => openNotes(e.currentTarget);
+  $("dNew").onclick = newSeries; $("wB").onclick = () => finishGame("B"); $("wR").onclick = () => finishGame("R");
+  $("dPng").onclick = exportPNG; $("dShare").onclick = shareLink; $("dSaves").onclick = e => openPresets(e.currentTarget); $("dNote").onclick = e => openNotes(e.currentTarget);
   $("dSnd").onclick = toggleSound; $("dPres").onclick = togglePresent; $("dMore").onclick = e => openMore(e.currentTarget);
   $("roles").innerHTML = FILTERS.map(([k, l]) => `<button data-r="${k}" class="${k === roleFilter ? "on" : ""}" title="${l}">${filterLabel(k, l)}</button>`).join("");
   $("sumX").innerHTML = ICO.close;
@@ -1469,7 +1516,11 @@ function update() {
 
   /* Thanh dưới */
   $("dUndo").disabled = !undoStack.length || seriesOver; $("dReset").disabled = !seq.length || seriesOver;
-  $("dNew").hidden = !seriesOver;
+  const series = S.bo > 1;
+  $("dNew").hidden = !series || !seriesOver;
+  $("wB").hidden = $("wR").hidden = !series || seriesOver || (!done() && !S.free);
+  setHTML($("wB"), `<i></i>${esc(TEAMS[blueTeam].name)} thắng`); setHTML($("wR"), `<i></i>${esc(TEAMS[1 - blueTeam].name)} thắng`);
+  $("dHist").hidden = !series;
   $("dNote").querySelector(".dotn").hidden = !gameNote.trim();
   $("dSnd").innerHTML = S.sound ? ICO.sndOn : ICO.sndOff;
   $("dSnd").classList.toggle("on", S.sound);
@@ -1771,7 +1822,7 @@ function openSettings(anchor) {
       const pop = $("pop");
       pop.querySelectorAll("[data-bo]").forEach(b => b.onclick = () => { S.bo = +b.dataset.bo; saveS(); update(); draw(); });
       pop.querySelector("#swFree").onclick = () => { S.free = !S.free; saveS(); pending = null; update(); draw(); toast(S.free ? "Đã bật chế độ tự do" : "Đã tắt chế độ tự do"); };
-      pop.querySelector("#swF").onclick = () => { S.fearless = !S.fearless; saveS(); if (pending && !available(pending)) pending = null; update(); draw(); };
+      const swF = pop.querySelector("#swF"); if (swF) swF.onclick = () => { S.fearless = !S.fearless; saveS(); if (pending && !available(pending)) pending = null; update(); draw(); };
       pop.querySelector("#swS").onclick = () => { toggleSound(); draw(); };
       pop.querySelector("#icR").onclick = () => { closePop(); syncIcons(true); };
       pop.querySelector("#icE").onclick = () => { closePop(); exportOffline(); };
@@ -1779,7 +1830,7 @@ function openSettings(anchor) {
     const have = CHAMPS.filter(c => (ICONS[c.id] || "").startsWith("data:")).length;
     return `<div class="ph">Thể thức</div>
       <div class="prow"><span>Số ván</span><div class="seg">${[1,3,5].map(n => `<button data-bo="${n}" class="${S.bo === n ? "on" : ""}">BO${n}</button>`).join("")}</div></div>
-      <div class="prow"><span>Fearless draft</span><button class="switch ${S.fearless ? "on" : ""}" id="swF" aria-label="Fearless"></button></div>
+      ${S.bo > 1 ? `<div class="prow"><span>Fearless draft</span><button class="switch ${S.fearless ? "on" : ""}" id="swF" aria-label="Fearless"></button></div>` : ""}
       <div class="prow"><span>Chế độ tự do<br><small style="color:var(--t3);font-size:11.5px">Kéo tướng vào ô bất kỳ, bỏ qua thứ tự</small></span><button class="switch ${S.free ? "on" : ""}" id="swFree" aria-label="Chế độ tự do"></button></div>
       <div class="prow"><span>Âm thanh</span><button class="switch ${S.sound ? "on" : ""}" id="swS" aria-label="Âm thanh"></button></div>
       <div class="sep"></div><div class="ph">Icon tướng</div>
@@ -1797,11 +1848,13 @@ function openMore(anchor) {
   openPop(anchor, () => {
     queueMicrotask(() => {
       const pop = $("pop"), go = (id, f) => { const b = pop.querySelector("#" + id); if (b) b.onclick = () => { closePop(); f(); }; };
-      go("mPng", exportPNG); go("mMap", () => setTimeout(() => zoomMap(true), 200));
+      go("mPng", exportPNG); go("mShare", shareLink); go("mSaves", () => setTimeout(() => openPresets(anchor), 260)); go("mMap", () => setTimeout(() => zoomMap(true), 200));
     });
     const it = (id, ic, label, dis, extra = "") => `<button class="opt" id="${id}" ${dis ? "disabled style='opacity:.35'" : ""}><span class="ochk" style="color:var(--t2)">${ic}</span><span class="oname">${label}</span>${extra}</button>`;
     return `<div class="ph">Tùy chọn</div>
       ${it("mPng", ICO.img, "Tải ảnh PNG")}
+      ${it("mShare", ICO.link, "Sao chép link chia sẻ")}
+      ${it("mSaves", ICO.bookmark, "Phương án đã lưu")}
       ${it("mMap", ICO.team, "Xem bản đồ")}`;
   });
 }
@@ -2046,6 +2099,91 @@ function zoomMap(on) {
 }
 $("mmScrim").onclick = () => zoomMap(false);
 
+
+/* ========= TRẠNG THÁI: chia sẻ bằng link & lưu phương án ========= */
+const r3 = v => Math.round(v * 1000) / 1000;
+function snapshotState() {
+  const pos = {}; Object.entries(MD.pos).forEach(([k, p]) => pos[k] = [r3(p[0]), r3(p[1])]);
+  return { v:1, bt:blueTeam, seq: seq.map(e => [e.n === undefined ? 0 : e.n === null ? 1 : e.n, e.s]), sel:P.sel,
+    md:{ s: MD.strokes.map(s => ({ t:s.tool, c:s.color, p:s.pts.map(([x, y]) => [r3(x), r3(y)]) })), pos, pit:MD.pit, jg:MD.jg, hide:MD.hide } };
+}
+function applyState(st, quiet) {
+  if (!st || !Array.isArray(st.seq)) return false;
+  snap();
+  blueTeam = st.bt ? 1 : 0;
+  seq = st.seq.slice(0, ORDER.length).map(([n, s]) => ({ n: n === 0 ? undefined : n === 1 ? null : (BY[n] ? n : undefined), s: typeof s === "number" ? s : -1 }));
+  while (seq.length && seq[seq.length - 1].n === undefined) seq.pop();
+  if (st.sel) ["SG","DN"].forEach(k => { if (Array.isArray(st.sel[k]) && st.sel[k].length === 5) P.sel[k] = st.sel[k].slice(); });
+  const md = st.md || {};
+  MD.strokes = (md.s || []).map(s => ({ tool:s.t, color:s.c, pts:s.p })); MD.pos = md.pos || {}; MD.cur = null;
+  setPit(md.pit || "grubs");
+  if (MD.jg !== (md.jg !== false)) toggleJungle();
+  ["B","R"].forEach(t => { if (!!MD.hide[t] !== !!(md.hide && md.hide[t])) toggleVis(t); });
+  pending = null; swapSel = null;
+  placeMarkers(); mmDraw(); update();
+  return true;
+}
+const b64u = u8 => { let s = ""; u8.forEach(b => s += String.fromCharCode(b)); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
+const unb64u = s => { const b = atob(s.replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from(b, c => c.charCodeAt(0)); };
+async function encodeState(o) {
+  const bytes = new TextEncoder().encode(JSON.stringify(o));
+  if (window.CompressionStream) {
+    const z = new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer());
+    return "z" + b64u(z);
+  }
+  return "j" + b64u(bytes);
+}
+async function decodeState(s) {
+  let bytes = unb64u(s.slice(1));
+  if (s[0] === "z") bytes = new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+async function shareLink() {
+  try {
+    const url = location.href.split("#")[0] + "#d=" + await encodeState(snapshotState());
+    const done_ = () => toast(location.protocol === "file:" ? "Đã sao chép link – chỉ mở được trên máy này, hãy mở app từ GitHub để chia sẻ" : "Đã sao chép link chia sẻ draft");
+    if (navigator.clipboard) await navigator.clipboard.writeText(url).then(done_);
+    else { const ta = document.createElement("textarea"); ta.value = url; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove(); done_(); }
+  } catch (e) { toast("Không tạo được link"); }
+}
+async function loadSharedFromHash() {
+  const m = location.hash.match(/^#d=(.+)$/); if (!m) return false;
+  try { const ok = applyState(await decodeState(m[1])); window.history.replaceState(null, "", location.pathname + location.search); if (ok) { undoStack = []; update(); toast("Đã mở draft được chia sẻ"); } return ok; }
+  catch (e) { toast("Link chia sẻ bị lỗi"); return false; }
+}
+const KPV = "lolDraft.presets.v1";
+let PRESETS = store.get(KPV, []) || [];
+const savePresets = () => store.set(KPV, PRESETS);
+function openPresets(anchor) {
+  if (popAnchor === anchor) { closePop(); return; }
+  openPop(anchor, draw => {
+    queueMicrotask(() => {
+      const pop = $("pop"), inp = $("pvName"), bt = $("pvSave");
+      const save = () => {
+        const name = inp.value.trim().replace(/\s+/g, " "); if (!name) return;
+        const i = PRESETS.findIndex(p => p.name.toLowerCase() === name.toLowerCase()), item = { name, ts:Date.now(), state:snapshotState() };
+        if (i >= 0) PRESETS[i] = item; else PRESETS.unshift(item);
+        if (!savePresets()) { toast("Bộ nhớ trình duyệt đầy – xóa bớt phương án cũ"); return; }
+        toast(`Đã lưu phương án “${name}”`); draw();
+      };
+      inp.oninput = () => bt.disabled = !inp.value.trim();
+      inp.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); save(); } };
+      bt.onclick = save;
+      pop.querySelectorAll("[data-pv]").forEach(el => el.onclick = e => {
+        const i = +el.dataset.pv;
+        if (e.target.closest("[data-del]")) { PRESETS.splice(i, 1); savePresets(); draw(); return; }
+        if (applyState(PRESETS[i].state)) { closePop(); toast(`Đã mở “${PRESETS[i].name}” – Ctrl+Z để quay lại`); }
+      });
+      inp.focus();
+    });
+    const fmt = ts => new Date(ts).toLocaleString("vi-VN", { day:"2-digit", month:"2-digit", hour:"2-digit", minute:"2-digit" });
+    return `<div class="ph">Phương án draft</div>
+      <div class="addrow"><input id="pvName" placeholder="Tên, vd: Comp đánh tổng" maxlength="40" autocomplete="off"><button id="pvSave" disabled>Lưu</button></div>
+      ${PRESETS.length ? `<div class="sep"></div>` + PRESETS.map((p, i) => `<button class="opt" data-pv="${i}"><span class="oname">${esc(p.name)}</span><span class="osub">${fmt(p.ts)}</span><span class="odel" data-del="1" title="Xóa">${ICO.x}</span></button>`).join("")
+        : `<div class="pnote">Lưu draft hiện tại kèm hình vẽ trên map để mở lại sau.</div>`}`;
+  });
+}
+
 /* ========= TRÌNH CHIẾU ========= */
 let pexT;
 function togglePresent() {
@@ -2270,7 +2408,8 @@ function showHistory(final) {
 }
 
 /* ========= SỰ KIỆN ========= */
-build();
+(store.get(KCH, []) || []).forEach(([id, name, roles]) => addChamp(id, name, roles));
+build(); window.__uiReady = true;
 if (matchMedia("(max-width:600px)").matches) $("search").placeholder = "Tìm";
 $("roles").onclick = e => { const b = e.target.closest("button"); if (!b) return; roleFilter = b.dataset.r; [...$("roles").children].forEach(x => x.classList.toggle("on", x === b)); $("grid").scrollTop = 0; updateGrid(); };
 $("search").oninput = e => { query = e.target.value; $("searchBox").classList.toggle("has", !!query); $("grid").scrollTop = 0; updateGrid(); };
@@ -2344,8 +2483,8 @@ $("gmore").onclick = () => { const g = $("grid"); g.scrollBy({ top: g.clientHeig
 addEventListener("online", () => syncIcons());
 
 update();
-showIntro();
-syncIcons();
+loadSharedFromHash().then(shared => { if (!shared) showIntro(); });
+syncChamps().then(() => syncIcons());
 syncObj();
 </script>
 </body>
